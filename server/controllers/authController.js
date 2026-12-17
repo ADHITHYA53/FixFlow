@@ -66,7 +66,7 @@ const sanitizeUser = (user) => ({
 
 /**
  * Shared helper that creates an unverified account, generates a hashed verification
- * token, sends the verification email, and rolls back creation if SMTP delivery fails.
+ * token, sends the verification email, and rolls back creation if email delivery fails.
  */
 const createUnverifiedAccountAndSendEmail = async ({
   name,

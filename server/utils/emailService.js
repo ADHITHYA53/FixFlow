@@ -1,8 +1,5 @@
-const dns = require("dns").promises;
-const net = require("net");
-const nodemailer = require("nodemailer");
-
 const DEFAULT_EXPIRES_MINUTES = 30;
+const DEFAULT_RESEND_API_URL = "https://api.resend.com/emails";
 
 const escapeHtml = (value) =>
   String(value)
@@ -20,81 +17,34 @@ const getVerificationExpiryMinutes = () => {
 };
 
 /**
- * Checks whether required SMTP configuration variables are present.
+ * Checks whether required Resend HTTPS API environment variables are set.
  */
 const isEmailConfigured = () => {
-  const hasHostAndPort = Boolean(
-    process.env.SMTP_HOST && process.env.SMTP_PORT
+  return Boolean(
+    process.env.RESEND_API_KEY &&
+      process.env.RESEND_API_KEY.trim() &&
+      process.env.EMAIL_FROM &&
+      process.env.EMAIL_FROM.trim()
   );
-  if (!hasHostAndPort) return false;
-
-  if (process.env.SMTP_ALLOW_UNAUTH === "true") {
-    return true;
-  }
-
-  return Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
 };
 
 const createConfigurationError = () => {
   const err = new Error(
-    "Email verification service is not configured on the server. Set SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASS in server/.env."
+    "Email verification service is not configured on the server. Set RESEND_API_KEY and EMAIL_FROM (verified in Resend) in server/.env."
   );
   err.statusCode = 503;
   err.code = "EMAIL_NOT_CONFIGURED";
   return err;
 };
 
-const createTransporter = async () => {
+/**
+ * Sends an account verification email over HTTPS using the Resend Emails API.
+ */
+const sendVerificationEmail = async ({ to, name, token, role = "user" }) => {
   if (!isEmailConfigured()) {
     throw createConfigurationError();
   }
 
-  const rawHost = process.env.SMTP_HOST.trim();
-  const port = Number(process.env.SMTP_PORT);
-  const secure =
-    process.env.SMTP_SECURE === "true" || port === 465;
-
-  // Use the OS DNS resolver (dns.lookup) instead of Nodemailer's internal
-  // dns.Resolver(), which ignores Windows DNS settings on loopback-c-ares setups.
-  let connectHost = rawHost;
-  if (!net.isIP(rawHost)) {
-    const resolved = await dns.lookup(rawHost, { family: 4 });
-    connectHost = resolved.address;
-  }
-
-  const tlsOptions = {};
-  if (!net.isIP(rawHost)) {
-    tlsOptions.servername = rawHost;
-  }
-  if (process.env.SMTP_TLS_REJECT_UNAUTHORIZED === "false") {
-    tlsOptions.rejectUnauthorized = false;
-  }
-
-  const transportConfig = {
-    host: connectHost,
-    port,
-    secure,
-    connectionTimeout: 10000,
-    greetingTimeout: 10000,
-    socketTimeout: 15000,
-    ...(Object.keys(tlsOptions).length > 0 ? { tls: tlsOptions } : {}),
-  };
-
-  if (process.env.SMTP_USER && process.env.SMTP_PASS) {
-    transportConfig.auth = {
-      user: process.env.SMTP_USER.trim(),
-      pass: process.env.SMTP_PASS,
-    };
-  }
-
-  return nodemailer.createTransport(transportConfig);
-};
-
-/**
- * Sends an account verification email containing a one-time verification link.
- */
-const sendVerificationEmail = async ({ to, name, token, role = "user" }) => {
-  const transporter = await createTransporter();
   const clientBaseUrl = (
     process.env.CLIENT_URL || "http://localhost:5173"
   ).replace(/\/+$/, "");
@@ -102,11 +52,10 @@ const sendVerificationEmail = async ({ to, name, token, role = "user" }) => {
     token
   )}`;
   const expiryMinutes = getVerificationExpiryMinutes();
-  const fromAddress =
-    process.env.EMAIL_FROM ||
-    (process.env.SMTP_USER
-      ? `FixFlow Support <${process.env.SMTP_USER}>`
-      : "FixFlow Support <no-reply@fixflow.local>");
+  const fromAddress = process.env.EMAIL_FROM.trim();
+  const resendApiUrl = (
+    process.env.RESEND_API_URL || DEFAULT_RESEND_API_URL
+  ).trim();
 
   const roleNote =
     role === "technician"
@@ -146,24 +95,54 @@ const sendVerificationEmail = async ({ to, name, token, role = "user" }) => {
     </div>
   `;
 
+  let response;
   try {
-    await transporter.sendMail({
-      from: fromAddress,
-      to,
-      subject: "Verify your FixFlow account",
-      text: textBody,
-      html: htmlBody,
+    response = await fetch(resendApiUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: fromAddress,
+        to: [to],
+        subject: "Verify your FixFlow account",
+        text: textBody,
+        html: htmlBody,
+      }),
+      signal: AbortSignal.timeout(15000),
     });
-  } catch (err) {
-    if (err.code === "EAUTH" || err.responseCode === 535) {
-      throw new Error(
-        "SMTP authentication failed. Check SMTP_USER and SMTP_PASS in server/.env (Gmail requires a 16-character App Password)."
-      );
-    }
+  } catch (networkErr) {
+    const err = new Error(
+      `Resend API request failed: ${networkErr.message || "Network error"}`
+    );
+    err.statusCode = 502;
     throw err;
   }
 
-  return { verificationUrl };
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const apiMessage =
+      data?.message || response.statusText || "Unknown Resend API error";
+    const err = new Error(
+      response.status === 401 || response.status === 403
+        ? `Resend API authorization or sender verification failed: ${apiMessage}`
+        : `Resend API error (${response.status}): ${apiMessage}`
+    );
+    err.statusCode = 502;
+    throw err;
+  }
+
+  return {
+    verificationUrl,
+    emailId: data?.id || null,
+  };
 };
 
 module.exports = {

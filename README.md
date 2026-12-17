@@ -75,7 +75,7 @@ FixFlow solves this by replacing informal reporting with a structured, database-
 - **MongoDB Atlas** (MongoDB 8.0.x cloud database)
 - **JSON Web Tokens (`jsonwebtoken`)** `^9.0.3`
 - **Password Hashing (`bcryptjs`)** `^3.0.3`
-- **Email Delivery (`nodemailer`)** `^8.0.5` (SMTP verification emails)
+- **Email Delivery** via **Resend HTTPS API** (Node native `fetch`, Render free-tier compatible)
 - **CORS** `^2.8.6` & **dotenv** `^18.0.10`
 - **Nodemon** `^3.1.14` (development auto-reload)
 
@@ -100,7 +100,7 @@ FixFlow follows a clean three-tier client–server architecture:
 │  - authController            │
 │  - issueController           │
 │  - messageController         │
-│  - emailService (Nodemailer) │
+│  - emailService (Resend API) │
 │  - errorMiddleware           │
 └──────────────┬───────────────┘
                │ Mongoose ODM (TLS + SRV)
@@ -117,10 +117,10 @@ FixFlow follows a clean three-tier client–server architecture:
 - **Startup Guardrails**: `server/server.js` validates `JWT_SECRET` length and connects to MongoDB Atlas (`connectDB()`) **before** calling `app.listen()`, ensuring the API never accepts traffic without a live database connection.
 - **Mandatory Email Verification Workflow**:
   1. New public `user` signups and Admin-created `technician` accounts start with `isEmailVerified: false`.
-  2. A 32-byte cryptographic token (`crypto.randomBytes`) is generated, only its SHA-256 hash and expiration timestamp are stored in MongoDB, and the verification link (`${CLIENT_URL}/verify-email?token=...`) is sent via SMTP (`server/utils/emailService.js`).
+  2. A 32-byte cryptographic token (`crypto.randomBytes`) is generated, only its SHA-256 hash and expiration timestamp are stored in MongoDB, and the verification link (`${CLIENT_URL}/verify-email?token=...`) is sent over HTTPS via the Resend Emails API (`server/utils/emailService.js`).
   3. Unverified accounts cannot log in (`403 EMAIL_NOT_VERIFIED`) or access protected routes.
   4. Once verified, the token hash and expiration are cleared so links cannot be reused. Expired links are rejected (`400 TOKEN_EXPIRED`), and users can request a fresh link via `/api/auth/resend-verification` (invalidating older tokens).
-  5. If SMTP is not configured on the server, registration/technician creation fails explicitly with `503 EMAIL_NOT_CONFIGURED` and rolls back account creation rather than silently marking accounts verified.
+  5. If Resend credentials (`RESEND_API_KEY` and `EMAIL_FROM`) are not configured on the server, or if the Resend API rejects a request, registration/technician creation fails explicitly (`503 EMAIL_NOT_CONFIGURED` or `502`) and rolls back account creation rather than silently marking accounts verified.
   6. The initial Administrator is provisioned via the explicitly documented trusted CLI script `npm run seed:admin` (`server/scripts/seedAdmin.js`), which requires direct server/DB access.
 - **Public Registration Restriction**: Public signup (`POST /api/auth/register`) strictly creates `user` accounts and returns `403` if a caller attempts to register as `admin` or `technician`.
 - **Privacy & In-App Communication**: Issue endpoints populate only `name` and `role` (`reportedBy`, `assignedTo`), omitting email addresses from dashboards and modals. Issue-based conversations (`Message` model) allow only the issue's reporter and Administrators to exchange messages—Technicians and unrelated Users receive `403 Forbidden`.
@@ -238,10 +238,13 @@ cd ../client
 npm install
 ```
 
-### 4. Configure environment variables and email provider (SMTP)
-Copy `server/.env.example` to `server/.env` and fill in your actual Atlas URI, strong `JWT_SECRET`, and SMTP credentials (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `EMAIL_FROM`). Never commit `server/.env`.
+### 4. Configure environment variables and email provider (Resend HTTPS API)
+Copy `server/.env.example` to `server/.env` and fill in your actual Atlas URI, strong `JWT_SECRET`, and Resend configuration (`RESEND_API_KEY` and `EMAIL_FROM`). Never commit `server/.env`.
 
-You can use any standard SMTP provider (such as Gmail with an App Password, Brevo, or Mailtrap for development testing). If SMTP variables are omitted, registration and technician creation will return a `503 EMAIL_NOT_CONFIGURED` error rather than bypassing verification.
+FixFlow uses the **Resend HTTPS API** (`https://api.resend.com/emails`) instead of outbound SMTP so email verification works reliably on platforms like Render's free tier that block SMTP ports:
+- Create an API key in [Resend](https://resend.com).
+- Set `EMAIL_FROM` to a sender address on a **verified Resend domain** (or `FixFlow Support <onboarding@resend.dev>` for testing to your own Resend account email).
+- If `RESEND_API_KEY` or `EMAIL_FROM` is omitted, registration and technician creation return `503 EMAIL_NOT_CONFIGURED` rather than bypassing verification.
 
 ### 5. Create the initial Administrator account
 ```bash
@@ -264,12 +267,8 @@ Reference template: [`server/.env.example`](server/.env.example)
 | `MONGO_URI` | **Yes** | — | MongoDB Atlas SRV connection string targeting `fixflow` |
 | `JWT_SECRET` | **Yes** | — | Secret key (`>= 32` chars) used to sign/verify `HS256` JWTs |
 | `JWT_EXPIRES_IN` | No | `7d` | Optional JWT expiration duration |
-| `SMTP_HOST` | **Yes*** | — | SMTP server hostname (e.g., `smtp.gmail.com` or Mailtrap host) |
-| `SMTP_PORT` | **Yes*** | — | SMTP server port (e.g., `587` or `465`) |
-| `SMTP_SECURE` | No | `false` | Set `true` for TLS on port `465` |
-| `SMTP_USER` | **Yes*** | — | SMTP username / account email |
-| `SMTP_PASS` | **Yes*** | — | SMTP password or app-specific password |
-| `EMAIL_FROM` | No | `SMTP_USER` | Display sender address for outgoing verification emails |
+| `RESEND_API_KEY` | **Yes*** | — | Resend API key used to send verification emails over HTTPS |
+| `EMAIL_FROM` | **Yes*** | — | Verified sender address in Resend (e.g., `FixFlow Support <no-reply@yourdomain.com>`) |
 | `EMAIL_VERIFICATION_EXPIRES_MINUTES` | No | `30` | Minutes before an email verification link expires |
 
 *\*Required whenever registering new users, resending verification emails, or creating technician accounts.*
@@ -321,7 +320,7 @@ Authorization: Bearer <jwt-token>
 ### Authentication & Technician Management (`/api/auth`)
 | Method | Endpoint | Access | Description |
 |--------|----------|--------|-------------|
-| `POST` | `/api/auth/register` | Public (`user` only) | Registers an unverified user (`403` if `role` is `admin` or `technician`), stores hashed token, sends verification email (`503` if SMTP unconfigured) |
+| `POST` | `/api/auth/register` | Public (`user` only) | Registers an unverified user (`403` if `role` is `admin` or `technician`), stores hashed token, sends verification email via Resend (`503` if unconfigured, `502` + rollback if Resend fails) |
 | `GET` / `POST` | `/api/auth/verify-email` | Public | Verifies one-time token (`?token=...` or `{ token }`), marks `isEmailVerified: true`, and clears token |
 | `POST` | `/api/auth/resend-verification` | Public | Sends a fresh verification link for an unverified email and invalidates prior tokens |
 | `POST` | `/api/auth/login` | Public | Authenticates verified user (`403 EMAIL_NOT_VERIFIED` if unverified) and returns JWT |
@@ -370,10 +369,10 @@ All checks below were executed against the live Express backend, Vite React fron
 
 | Verification Scope | Result | Notes |
 |--------------------|--------|-------|
-| Backend `npm audit` | **PASS** | `found 0 vulnerabilities` after adding `nodemailer` (preserving `minimatch` override) |
+| Backend `npm audit` | **PASS** | `found 0 vulnerabilities` after switching to Resend HTTPS API (`nodemailer` removed, `minimatch` override preserved) |
 | Frontend `npx eslint src --max-warnings 0` | **PASS** | Exited with code `0` (`0` errors, `0` warnings) after adding `VerifyEmail.jsx` and issue messaging UI |
-| Frontend `npm run build` | **PASS** | `vite build` transformed `105` modules into `dist/` cleanly (`15.41s`) |
-| Email verification & SMTP tests | **PASS** | Verified `503 EMAIL_NOT_CONFIGURED` when SMTP unset, unverified signup (`isEmailVerified: false`, SHA-256 token hash stored, real SMTP email delivered via local test SMTP server), `403 EMAIL_NOT_VERIFIED` login block, resend invalidating prior token, one-time token verification + post-verify login (`200`), token reuse block (`400`), expired token block (`400 TOKEN_EXPIRED`), duplicate email rejection (`409`), and Admin-created Technician verification requirement |
+| Frontend `npm run build` | **PASS** | `vite build` transformed `105` modules into `dist/` cleanly |
+| Email verification & Resend API tests | **PASS** | Verified `503 EMAIL_NOT_CONFIGURED` when `RESEND_API_KEY`/`EMAIL_FROM` unset, `502` + user rollback on Resend API failure (and verified live `https://api.resend.com/emails` invalid-key `401` handling), unverified signup (`isEmailVerified: false`, SHA-256 token hash stored), `403 EMAIL_NOT_VERIFIED` login block, resend invalidating prior token, one-time token verification + post-verify login (`200`), token reuse block (`400`), expired token block (`400 TOKEN_EXPIRED`), duplicate email rejection (`409`), and Admin-created Technician verification requirement |
 | Email privacy & in-app messaging tests | **PASS** | Verified `reportedBy.email` and `assignedTo.email` omitted from issue/stats responses across all roles, Reporter ↔ Admin message exchange (`GET`/`POST /api/issues/:id/messages`) without email exposure, `403` isolation for other Users and assigned Technicians, and cascade deletion of messages when an issue is deleted |
 | Core Auth, Issue CRUD & `seedAdmin` regression | **PASS** | Verified trusted CLI `seedAdmin` creates verified admin, issue lifecycle (`Pending → Assigned → In Progress → Resolved`), stats, and server-restart Atlas persistence |
 | Initial Full-stack Browser E2E test (`http://localhost:5173`) | **PASS** | Verified core User, Admin, and Technician dashboard flows end-to-end with `0` console errors prior to adding email verification & messaging; post-update interactive browser testing of the new verification/messaging screens was blocked by an unresponsive webview (`WEBVIEW_UNRESPONSIVE`) after confirming `/register` rendered (`HTTP 200`), while backend API/SMTP tests and frontend lint/build verified all new code |
