@@ -87,6 +87,9 @@ export function AuthProvider({ children }) {
 
   const register = async (payload) => {
     const res = await authAPI.register(payload);
+    if (!res.data.requiresVerification && res.data.token && res.data.user) {
+      persistSession(res.data.token, res.data.user);
+    }
     return res.data;
   };
 

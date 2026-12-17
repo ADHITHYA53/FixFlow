@@ -1,6 +1,7 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const {
+  isEmailVerificationRequired,
   isEmailConfigured,
   createConfigurationError,
   getVerificationExpiryMinutes,
@@ -145,6 +146,26 @@ const register = async (req, res) => {
     });
   }
 
+  if (!isEmailVerificationRequired()) {
+    const user = await User.create({
+      name,
+      email: normalizedEmail,
+      password,
+      role: "user",
+      isEmailVerified: true,
+    });
+
+    const token = generateToken(user);
+
+    return res.status(201).json({
+      success: true,
+      requiresVerification: false,
+      message: "Registration successful.",
+      token,
+      user: sanitizeUser(user),
+    });
+  }
+
   const user = await createUnverifiedAccountAndSendEmail({
     name,
     email: normalizedEmail,
@@ -223,6 +244,15 @@ const verifyEmail = async (req, res) => {
  * @access  Public
  */
 const resendVerification = async (req, res) => {
+  if (!isEmailVerificationRequired()) {
+    return res.status(200).json({
+      success: true,
+      verificationDisabled: true,
+      message:
+        "Email verification is currently disabled. You can sign in directly.",
+    });
+  }
+
   const { email } = req.body;
 
   if (typeof email !== "string" || !email.trim()) {
@@ -328,7 +358,7 @@ const login = async (req, res) => {
     });
   }
 
-  if (!user.isEmailVerified) {
+  if (isEmailVerificationRequired() && !user.isEmailVerified) {
     return res.status(403).json({
       success: false,
       code: "EMAIL_NOT_VERIFIED",
@@ -389,6 +419,23 @@ const createTechnician = async (req, res) => {
     return res.status(409).json({
       success: false,
       message: "An account with this email already exists",
+    });
+  }
+
+  if (!isEmailVerificationRequired()) {
+    const technician = await User.create({
+      name,
+      email: normalizedEmail,
+      password,
+      role: "technician",
+      isEmailVerified: true,
+    });
+
+    return res.status(201).json({
+      success: true,
+      requiresVerification: false,
+      message: "Technician account created successfully.",
+      technician: sanitizeUser(technician),
     });
   }
 

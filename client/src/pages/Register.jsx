@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/useAuth";
 import { getDashboardPath } from "../constants/issueOptions";
 import { authAPI, getErrorMessage } from "../services/api";
@@ -8,6 +8,7 @@ import LoadingSpinner from "../components/LoadingSpinner";
 
 export default function Register() {
   const { register, user, loading: authLoading, isAuthenticated } = useAuth();
+  const navigate = useNavigate();
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -61,11 +62,15 @@ export default function Register() {
 
     setSubmitting(true);
     try {
-      await register({
+      const data = await register({
         name: trimmedName,
         email: trimmedEmail,
         password,
       });
+      if (data?.requiresVerification === false && data?.user) {
+        navigate(getDashboardPath(data.user.role), { replace: true });
+        return;
+      }
       setPendingVerificationEmail(trimmedEmail);
       setResendStatus("");
     } catch (err) {
@@ -222,8 +227,8 @@ export default function Register() {
               required
             />
             <span className="form-hint">
-              Email verification is required before your first sign in. Technician
-              and Admin accounts are provisioned separately.
+              Technician and Admin accounts are provisioned separately by an
+              administrator.
             </span>
           </div>
 

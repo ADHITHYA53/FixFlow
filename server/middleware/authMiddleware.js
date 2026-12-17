@@ -1,5 +1,6 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
+const { isEmailVerificationRequired } = require("../utils/emailService");
 
 /**
  * Verifies the Bearer JWT in the Authorization header and attaches
@@ -50,7 +51,7 @@ const protect = async (req, res, next) => {
       });
     }
 
-    if (!user.isEmailVerified) {
+    if (isEmailVerificationRequired() && !user.isEmailVerified) {
       return res.status(403).json({
         success: false,
         code: "EMAIL_NOT_VERIFIED",

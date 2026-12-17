@@ -122,6 +122,7 @@ FixFlow follows a clean three-tier client–server architecture:
   4. Once verified, the token hash and expiration are cleared so links cannot be reused. Expired links are rejected (`400 TOKEN_EXPIRED`), and users can request a fresh link via `/api/auth/resend-verification` (invalidating older tokens).
   5. If Resend credentials (`RESEND_API_KEY` and `EMAIL_FROM`) are not configured on the server, or if the Resend API rejects a request, registration/technician creation fails explicitly (`503 EMAIL_NOT_CONFIGURED` or `502`) and rolls back account creation rather than silently marking accounts verified.
   6. The initial Administrator is provisioned via the explicitly documented trusted CLI script `npm run seed:admin` (`server/scripts/seedAdmin.js`), which requires direct server/DB access.
+  7. **Feature Flag (`EMAIL_VERIFICATION_REQUIRED`)**: Defaults to `true` when omitted. Setting `EMAIL_VERIFICATION_REQUIRED=false` allows demonstrations/testing without email delivery (registering users and admin-created technicians directly as `isEmailVerified: true` without calling Resend), while keeping all role-based authorization, JWT security, and verification code intact.
 - **Public Registration Restriction**: Public signup (`POST /api/auth/register`) strictly creates `user` accounts and returns `403` if a caller attempts to register as `admin` or `technician`.
 - **Privacy & In-App Communication**: Issue endpoints populate only `name` and `role` (`reportedBy`, `assignedTo`), omitting email addresses from dashboards and modals. Issue-based conversations (`Message` model) allow only the issue's reporter and Administrators to exchange messages—Technicians and unrelated Users receive `403 Forbidden`.
 
@@ -267,11 +268,12 @@ Reference template: [`server/.env.example`](server/.env.example)
 | `MONGO_URI` | **Yes** | — | MongoDB Atlas SRV connection string targeting `fixflow` |
 | `JWT_SECRET` | **Yes** | — | Secret key (`>= 32` chars) used to sign/verify `HS256` JWTs |
 | `JWT_EXPIRES_IN` | No | `7d` | Optional JWT expiration duration |
+| `EMAIL_VERIFICATION_REQUIRED` | No | `true` | Set to `false` to temporarily bypass email verification for demos; defaults to `true` when omitted |
 | `RESEND_API_KEY` | **Yes*** | — | Resend API key used to send verification emails over HTTPS |
 | `EMAIL_FROM` | **Yes*** | — | Verified sender address in Resend (e.g., `FixFlow Support <no-reply@yourdomain.com>`) |
 | `EMAIL_VERIFICATION_EXPIRES_MINUTES` | No | `30` | Minutes before an email verification link expires |
 
-*\*Required whenever registering new users, resending verification emails, or creating technician accounts.*
+*\*Required whenever `EMAIL_VERIFICATION_REQUIRED` is enabled (`true`, the default) and registering users, resending verification emails, or creating technician accounts.*
 
 ### Frontend (`client/.env`, optional)
 | Variable | Required | Default | Description |

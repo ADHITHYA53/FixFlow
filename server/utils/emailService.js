@@ -17,6 +17,18 @@ const getVerificationExpiryMinutes = () => {
 };
 
 /**
+ * Feature flag controlling mandatory email verification.
+ * Defaults to true when omitted so deployments stay secure by default.
+ */
+const isEmailVerificationRequired = () => {
+  const raw = process.env.EMAIL_VERIFICATION_REQUIRED;
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return true;
+  }
+  return String(raw).trim().toLowerCase() !== "false";
+};
+
+/**
  * Checks whether required Resend HTTPS API environment variables are set.
  */
 const isEmailConfigured = () => {
@@ -146,6 +158,7 @@ const sendVerificationEmail = async ({ to, name, token, role = "user" }) => {
 };
 
 module.exports = {
+  isEmailVerificationRequired,
   isEmailConfigured,
   createConfigurationError,
   getVerificationExpiryMinutes,
